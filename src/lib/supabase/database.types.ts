@@ -199,6 +199,38 @@ isOneToOne: false
       referencedColumns: ["tenant_id","id"]
     }
                   ]
+                },"lote_estado": {
+                  Row: {
+                    "created_at": string,"created_by": string | null,"estado": string,"estado_sin_entrega": string,"lote_id": string,"peso_actual_estimado": boolean,"peso_actual_kg": number,"servicios_completados": number,"servicios_requeridos": (Database["cafe"]['Enums']["tipo_proceso"])[],"tenant_id": string,"tiene_desvio": boolean,"updated_at": string | null,"updated_by": string | null,"valor_servicios": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"created_by"?: string | null,"estado": string,"estado_sin_entrega": string,"lote_id": string,"peso_actual_estimado": boolean,"peso_actual_kg": number,"servicios_completados": number,"servicios_requeridos": (Database["cafe"]['Enums']["tipo_proceso"])[],"tenant_id"?: string,"tiene_desvio": boolean,"updated_at"?: string | null,"updated_by"?: string | null,"valor_servicios": number
+                  }
+                  Update: {
+                    "created_at"?: string,"created_by"?: string | null,"estado"?: string,"estado_sin_entrega"?: string,"lote_id"?: string,"peso_actual_estimado"?: boolean,"peso_actual_kg"?: number,"servicios_completados"?: number,"servicios_requeridos"?: (Database["cafe"]['Enums']["tipo_proceso"])[],"tenant_id"?: string,"tiene_desvio"?: boolean,"updated_at"?: string | null,"updated_by"?: string | null,"valor_servicios"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "lote_estado_lote_fk"
+      columns: ["tenant_id","lote_id"]
+isOneToOne: false
+      referencedRelation: "lotes"
+      referencedColumns: ["tenant_id","id"]
+    },{
+      foreignKeyName: "lote_estado_lote_fk"
+      columns: ["tenant_id","lote_id"]
+isOneToOne: false
+      referencedRelation: "v_lote_pesos"
+      referencedColumns: ["tenant_id","lote_id"]
+    },{
+      foreignKeyName: "lote_estado_lote_fk"
+      columns: ["tenant_id","lote_id"]
+isOneToOne: false
+      referencedRelation: "v_lotes"
+      referencedColumns: ["tenant_id","id"]
+    }
+                  ]
                 },"lote_perfil_tostion": {
                   Row: {
                     "created_at": string,"created_by": string | null,"id": string,"kg": number,"lote_id": string,"nivel": Database["cafe"]['Enums']["nivel_tueste"],"orden": number,"temp_c": number | null,"tenant_id": string,"tiempo_min": number | null,"updated_at": string | null,"updated_by": string | null
@@ -825,6 +857,11 @@ isOneToOne: false
 "_asignar_salida_tostion":
 { Args: { "p_empaque": string }; Returns: undefined
                            },
+"_calcular_estado_lote":
+{ Args: { "p_lote": string }; Returns: {
+              "estado": string,"estado_sin_entrega": string,"peso_actual_estimado": boolean,"peso_actual_kg": number,"servicios_completados": number,"servicios_requeridos": (Database["cafe"]['Enums']["tipo_proceso"])[],"tiene_desvio": boolean,"valor_servicios": number
+            }[]
+                           },
 "_edicion_activa":
 { Args: Record<PropertyKey, never>; Returns: boolean
                            },
@@ -1006,6 +1043,9 @@ isOneToOne: false
                            },
 "reabrir_producto":
 { Args: { "p": Json }; Returns: Json
+                           },
+"refrescar_estado_lote":
+{ Args: { "p_lote": string }; Returns: undefined
                            },
 "registrar_compra":
 { Args: { "p": Json }; Returns: Json
