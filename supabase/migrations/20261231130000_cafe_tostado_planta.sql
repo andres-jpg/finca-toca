@@ -1,10 +1,89 @@
--- Servicios a terceros: el empaque ya no registra las bolsas del cliente.
+-- Marca propia: moler y empacar «poco a poco» desde el tostado en planta.
 --
--- `registrar_empaque` admite CERO líneas también en servicios a terceros: lo que pasa por báscula (o lo que llega a empaque
--- si el lote no lleva tostión) se entrega empacado completo (salida = entrada, sin sobrante). Las líneas con bolsas del
--- cliente que ya existen se conservan. Un empaque sin líneas de reapertura sigue sin admitirse. Redefine `registrar_empaque`
--- (parte de `20270103100000`).
+-- Hasta ahora una tanda se cerraba con UN empaque (báscula + bolsas) y lo que sobraba iba a «tostado sin empacar»
+-- (`cafe.tostado_movimientos`, por lote y forma) sin forma de usarlo después salvo incluirlo en el empaque de otra tanda. Ahora:
+--   1. `registrar_empaque` admite CERO bolsas en marca propia: «pesar la tanda y dejar todo en planta». La báscula fija la merma de
+--      la tostión una sola vez y todo el café tostado queda como tostado sin empacar (en la forma elegida, grano por defecto).
+--   2. `cafe.moler_tostado(p)`: pasa kilos de grano a molido del tostado en planta de un lote (libro: −grano, +molido). Las veces
+--      que haga falta, sin tocar la tanda ni la merma.
+--   3. `cafe.empacar_tostado(p)`: empaca desde el tostado en planta (sin báscula ni tanda): bolsas por presentación y forma, con
+--      etiquetas (sí / no / cuántas), descuenta bolsas y etiquetas, suma producto terminado y resta del libro. Crea un proceso de
+--      empaque de marca propia SIN origen (`origen_proceso_id` nulo): no consume el saldo de ninguna tostión (ya lo consumió el
+--      empaque que pesó la tanda), así que `v_origenes_disponibles` y `procesos_origen_coherente` lo reconocen.
+-- La excepción a «Una tanda, un empaque» (ADR 0002) solo aplica a estos empaques desde planta. Redefine `registrar_empaque`
+-- (parte de `20261231120000`).
 
+alter table cafe.tostado_movimientos drop constraint tostado_movimientos_origen_check;
+alter table cafe.tostado_movimientos drop constraint tostado_mov_signo_ck;
+alter table cafe.tostado_movimientos
+  add constraint tostado_movimientos_origen_check check (origen in ('empaque_sobrante', 'empaque_inclusion', 'ajuste', 'molienda', 'empaque_planta')),
+  add constraint tostado_mov_signo_ck check (
+    (origen = 'empaque_sobrante' and delta_kg > 0)
+    or (origen in ('empaque_inclusion', 'empaque_planta') and delta_kg < 0)
+    or origen in ('ajuste', 'molienda'));
+
+-- Un empaque de marca propia sin origen es un empaque desde planta: no pide proceso de origen.
+create or replace function cafe.procesos_origen_coherente()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_esperado cafe.tipo_proceso;
+begin
+  if new.reapertura_id is not null then
+    return new;
+  end if;
+  if new.tipo = 'empaque' and new.origen_tipo is null
+     and exists (select 1 from cafe.lotes l where l.id = new.lote_id and l.linea = 'marca_propia') then
+    return new;
+  end if;
+  v_esperado := cafe.paso_origen(new.lote_id, new.tipo);
+  if new.origen_tipo is distinct from v_esperado then
+    raise exception using errcode = 'P0001', message = 'origen_invalido',
+      detail = case when v_esperado is null then 'Este paso parte del café recibido: no lleva proceso de origen.'
+                    else format('Este paso consume de %s: indica el proceso de origen.',
+                                case v_esperado when 'trilla' then 'la trilla' else 'la tostión' end) end;
+  end if;
+  return new;
+end $$;
+
+-- El empaque desde planta (marca propia, sin origen) no consume el saldo del café recibido.
+create or replace view cafe.v_origenes_disponibles with (security_invoker = true) as
+select l.tenant_id,
+       l.id                                       as lote_id,
+       null::uuid                                 as proceso_id,
+       null::cafe.tipo_proceso                    as tipo,
+       l.peso_recibido_kg                         as base_kg,
+       coalesce(c.kg, 0)                          as consumido_kg,
+       l.peso_recibido_kg - coalesce(c.kg, 0)     as saldo_kg,
+       false                                      as estimado
+  from cafe.lotes l
+  left join lateral (
+    select sum(d.peso_entrada_kg) as kg
+      from cafe.procesos d
+     where d.lote_id = l.id and d.origen_proceso_id is null
+       and d.anulado_at is null and d.reapertura_id is null and d.tipo <> 'molienda'
+       and not (d.tipo = 'empaque' and l.linea = 'marca_propia')
+  ) c on true
+union all
+select p.tenant_id,
+       p.lote_id,
+       p.id,
+       p.tipo,
+       coalesce(p.peso_salida_kg, p.peso_entrada_kg),
+       coalesce(c.kg, 0),
+       coalesce(p.peso_salida_kg, p.peso_entrada_kg) - coalesce(c.kg, 0),
+       p.tipo = 'tostion' and p.peso_salida_kg is null
+  from cafe.procesos p
+  left join lateral (
+    select sum(d.peso_entrada_kg) as kg
+      from cafe.procesos d
+     where d.origen_proceso_id = p.id and d.anulado_at is null and d.tipo <> 'molienda'
+  ) c on true
+ where p.anulado_at is null and p.reapertura_id is null and p.tipo in ('trilla', 'tostion', 'empaque');
+
+-- 1. Empaque de la tanda sin bolsas (pesar y dejar todo en planta)
 CREATE OR REPLACE FUNCTION cafe.registrar_empaque(p jsonb)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -217,7 +296,7 @@ begin
   -- Marca propia: mueve inventario (bolsas, etiquetas, producto terminado). Servicios a terceros: solo registra las
   -- líneas (peso por bolsa × cantidad), sin inventario propio.
   v_mp := v_lote.linea = 'marca_propia';
-  if jsonb_array_length(v_lineas) = 0 and v_reap is not null then
+  if jsonb_array_length(v_lineas) = 0 and (not v_mp or v_reap is not null) then
     raise exception using errcode = 'P0001', message = 'datos_invalidos',
       detail = 'Indica cuántas unidades empacaste de al menos una presentación.';
   end if;
@@ -410,11 +489,6 @@ begin
         v_bascula := coalesce(v_bascula, cafe.peso_disponible(v_lote_id, 'empaque'));
       end if;
 
-      -- Servicios a terceros sin bolsas (ya no se registran las del cliente): todo lo que pasa por báscula se entrega empacado.
-      if not v_mp and jsonb_array_length(v_lineas) = 0 then
-        v_salida := v_bascula;
-      end if;
-
       -- Las bolsas no pueden pesar más que lo que marcó la báscula.
       -- B-09: lo incluido de tandas anteriores va a las bolsas pero no es báscula de esta tanda.
       if v_salida - v_incl_kg > v_bascula + 0.0005 then
@@ -534,3 +608,312 @@ begin
     'stocks', v_mov -> 'stocks',
     'advertencias', v_adv);
 end $function$;
+
+-- 2. Moler tostado en planta --------------------------------------------------------------------------------------------
+create or replace function cafe.moler_tostado(p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_lote_id uuid;
+  v_kg      numeric;
+  v_lote    cafe.lotes;
+  v_grano   numeric;
+begin
+  if not coalesce((select public.rol_en_tenant()) in ('owner', 'admin', 'operativo'), false)
+     or not coalesce((select public.tenant_tiene_modulo('cafe.procesos')), false)
+     or not coalesce((select public.tenant_tiene_modulo('cafe.inventario')), false) then
+    raise exception using errcode = '42501', message = 'no_autorizado';
+  end if;
+  if p is null or jsonb_typeof(p) <> 'object' then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'La molienda no tiene el formato esperado.';
+  end if;
+  begin
+    if jsonb_typeof(p -> 'lote_id') is distinct from 'string' or jsonb_typeof(p -> 'kg') is distinct from 'number' then
+      raise exception using errcode = '22023';
+    end if;
+    v_lote_id := (p ->> 'lote_id')::uuid;
+    v_kg := (p ->> 'kg')::numeric;
+  exception when others then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'La molienda no tiene el formato esperado.';
+  end;
+  if v_kg <= 0 or v_kg <> round(v_kg, 3) or v_kg >= 10000000 then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos',
+      detail = 'Indica los kilos a moler (mayores que cero y con máximo 3 decimales).';
+  end if;
+
+  select * into v_lote from cafe.lotes l where l.id = v_lote_id;
+  if not found then
+    raise exception using errcode = 'P0001', message = 'lote_no_encontrado', detail = 'El lote no existe o no pertenece a tu cliente.';
+  end if;
+  if v_lote.anulado_at is not null then
+    raise exception using errcode = 'P0001', message = 'lote_anulado', detail = 'El lote está anulado: ya no se puede modificar.';
+  end if;
+  if v_lote.linea <> 'marca_propia' or v_lote.tipo_cafe_id is null then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'Solo se muele tostado de marca propia.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('cafe.lote:' || v_lote_id::text, 0));
+
+  select coalesce(sum(m.delta_kg), 0) into v_grano from cafe.tostado_movimientos m where m.lote_id = v_lote_id and m.forma = 'grano';
+  if v_kg > v_grano + 0.0005 then
+    raise exception using errcode = 'P0001', message = 'tostado_insuficiente',
+      detail = format('Solo hay %s kg de café tostado en grano en planta de este lote.', trim_scale(round(v_grano, 3)));
+  end if;
+
+  insert into cafe.tostado_movimientos (lote_id, tipo_cafe_id, forma, delta_kg, origen)
+  values (v_lote_id, v_lote.tipo_cafe_id, 'grano', -v_kg, 'molienda'),
+         (v_lote_id, v_lote.tipo_cafe_id, 'molido', v_kg, 'molienda');
+
+  return jsonb_build_object(
+    'lote_id', v_lote_id, 'molido_kg', v_kg,
+    'grano_restante_kg', round(v_grano - v_kg, 3),
+    'molido_en_planta_kg', (select round(coalesce(sum(m.delta_kg), 0), 3) from cafe.tostado_movimientos m where m.lote_id = v_lote_id and m.forma = 'molido'));
+end $$;
+
+-- 3. Empacar desde el tostado en planta ---------------------------------------------------------------------------------
+create or replace function cafe.empacar_tostado(p jsonb)
+returns jsonb
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_lote_id  uuid;
+  v_fecha    date;
+  v_obs      text;
+  v_lineas   jsonb;
+  v_lote     cafe.lotes;
+  v_elem     jsonb;
+  v_g        numeric;
+  v_u        numeric;
+  v_et       numeric;
+  v_forma    text;
+  v_claves   text[] := '{}';
+  v_kg_g     numeric := 0;
+  v_kg_m     numeric := 0;
+  v_saldo_g  numeric;
+  v_saldo_m  numeric;
+  v_total    numeric := 0;
+  v_bolsa    record;
+  v_etiq     record;
+  v_pt       record;
+  v_det      jsonb := '[]';
+  v_movs     jsonb := '[]';
+  v_proc     uuid;
+  v_fecha_mov timestamptz;
+  v_mov      jsonb;
+  v_adv      jsonb := '[]';
+  v_a        jsonb;
+  v_nombre   text;
+begin
+  if not coalesce((select public.rol_en_tenant()) in ('owner', 'admin', 'operativo'), false)
+     or not coalesce((select public.tenant_tiene_modulo('cafe.procesos')), false)
+     or not coalesce((select public.tenant_tiene_modulo('cafe.inventario')), false) then
+    raise exception using errcode = '42501', message = 'no_autorizado';
+  end if;
+  if p is null or jsonb_typeof(p) <> 'object' then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'El empaque no tiene el formato esperado.';
+  end if;
+  begin
+    if jsonb_typeof(p -> 'lote_id') is distinct from 'string'
+       or jsonb_typeof(p -> 'fecha') is distinct from 'string'
+       or jsonb_typeof(p -> 'lineas') is distinct from 'array' then
+      raise exception using errcode = '22023';
+    end if;
+    v_lote_id := (p ->> 'lote_id')::uuid;
+    v_fecha   := (p ->> 'fecha')::date;
+    v_lineas  := p -> 'lineas';
+    if jsonb_typeof(p -> 'observaciones') = 'string' then
+      v_obs := nullif(btrim(p ->> 'observaciones'), '');
+    elsif p ? 'observaciones' and jsonb_typeof(p -> 'observaciones') <> 'null' then
+      raise exception using errcode = '22023';
+    end if;
+  exception when others then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'El empaque no tiene el formato esperado.';
+  end;
+  if v_fecha not between date '2000-01-01' and date '2100-12-31' or (v_obs is not null and char_length(v_obs) > 500) then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'El empaque no tiene el formato esperado.';
+  end if;
+  if jsonb_array_length(v_lineas) not between 1 and 20 then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos',
+      detail = 'Indica cuántas unidades empacaste de al menos una presentación.';
+  end if;
+
+  for v_elem in select e from jsonb_array_elements(v_lineas) e loop
+    if jsonb_typeof(v_elem) <> 'object'
+       or jsonb_typeof(v_elem -> 'presentacion_g') is distinct from 'number'
+       or jsonb_typeof(v_elem -> 'unidades') is distinct from 'number' then
+      raise exception using errcode = 'P0001', message = 'datos_invalidos',
+        detail = 'Cada presentación necesita su peso (g) y sus unidades.';
+    end if;
+    v_g := (v_elem ->> 'presentacion_g')::numeric;
+    v_u := (v_elem ->> 'unidades')::numeric;
+    if v_g <> trunc(v_g) or v_g < 1 or v_g > 99999 or v_u <> trunc(v_u) or v_u < 1 or v_u > 99999 then
+      raise exception using errcode = 'P0001', message = 'datos_invalidos',
+        detail = 'La presentación y las unidades son números enteros mayores que cero.';
+    end if;
+    v_forma := coalesce(nullif(v_elem ->> 'forma', ''), 'grano');
+    if jsonb_typeof(v_elem -> 'forma') not in ('string', 'null') and v_elem ? 'forma' then
+      v_forma := 'invalida';
+    end if;
+    if v_forma not in ('grano', 'molido') then
+      raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'La forma del café es grano o molido.';
+    end if;
+    if (v_g::integer)::text || ':' || v_forma = any(v_claves) then
+      raise exception using errcode = 'P0001', message = 'datos_invalidos',
+        detail = format('La presentación de %s g (%s) está repetida.', v_g::integer, v_forma);
+    end if;
+    v_claves := v_claves || ((v_g::integer)::text || ':' || v_forma);
+    if v_elem ? 'etiquetas' and jsonb_typeof(v_elem -> 'etiquetas') not in ('number', 'null') then
+      raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'Las etiquetas son un número entero de bolsas.';
+    end if;
+    if jsonb_typeof(v_elem -> 'etiquetas') = 'number' then
+      v_et := (v_elem ->> 'etiquetas')::numeric;
+      if v_et <> trunc(v_et) or v_et < 0 or v_et > v_u then
+        raise exception using errcode = 'P0001', message = 'etiquetas_invalidas',
+          detail = format('Las etiquetas de %s g deben ser un número entre 0 y %s (las bolsas de esa línea).', v_g::integer, v_u::integer);
+      end if;
+    end if;
+    if v_forma = 'molido' then v_kg_m := v_kg_m + v_u * v_g / 1000; else v_kg_g := v_kg_g + v_u * v_g / 1000; end if;
+    v_total := v_total + v_u * v_g / 1000;
+  end loop;
+
+  select * into v_lote from cafe.lotes l where l.id = v_lote_id;
+  if not found then
+    raise exception using errcode = 'P0001', message = 'lote_no_encontrado', detail = 'El lote no existe o no pertenece a tu cliente.';
+  end if;
+  if v_lote.anulado_at is not null then
+    raise exception using errcode = 'P0001', message = 'lote_anulado', detail = 'El lote está anulado: ya no se puede modificar.';
+  end if;
+  if v_lote.linea <> 'marca_propia' or v_lote.tipo_cafe_id is null then
+    raise exception using errcode = 'P0001', message = 'datos_invalidos', detail = 'Solo se empaca tostado de marca propia.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('cafe.lote:' || v_lote_id::text, 0));
+
+  select coalesce(sum(m.delta_kg), 0) into v_saldo_g from cafe.tostado_movimientos m where m.lote_id = v_lote_id and m.forma = 'grano';
+  select coalesce(sum(m.delta_kg), 0) into v_saldo_m from cafe.tostado_movimientos m where m.lote_id = v_lote_id and m.forma = 'molido';
+  if v_kg_g > v_saldo_g + 0.0005 or v_kg_m > v_saldo_m + 0.0005 then
+    raise exception using errcode = 'P0001', message = 'tostado_insuficiente',
+      detail = format('Las bolsas suman más café del que hay en planta de este lote (grano %s kg, molido %s kg).',
+                      trim_scale(round(v_saldo_g, 3)), trim_scale(round(v_saldo_m, 3)));
+  end if;
+
+  -- Bolsa, etiqueta y producto terminado de cada línea, ANTES de escribir nada.
+  for v_elem in select e from jsonb_array_elements(v_lineas) e loop
+    v_g := (v_elem ->> 'presentacion_g')::numeric;
+    v_u := (v_elem ->> 'unidades')::numeric;
+    v_forma := coalesce(nullif(v_elem ->> 'forma', ''), 'grano');
+    v_et := case when jsonb_typeof(v_elem -> 'etiquetas') = 'number' then (v_elem ->> 'etiquetas')::numeric end;
+
+    select a.id, a.nombre into v_bolsa
+      from public.articulos a
+     where a.tenant_id = v_lote.tenant_id and a.tipo = 'insumo' and a.activo
+       and a.atributos ->> 'clase' = 'bolsa'
+       and jsonb_typeof(a.atributos -> 'presentacion_g') = 'number'
+       and (a.atributos ->> 'presentacion_g')::numeric = v_g
+     order by a.created_at, a.id limit 1;
+    select a.id, a.nombre into v_etiq
+      from public.articulos a
+     where a.tenant_id = v_lote.tenant_id and a.tipo = 'insumo' and a.activo
+       and a.atributos ->> 'clase' = 'etiqueta'
+       and jsonb_typeof(a.atributos -> 'presentacion_g') = 'number'
+       and (a.atributos ->> 'presentacion_g')::numeric = v_g
+     order by a.created_at, a.id limit 1;
+    if v_bolsa.id is null or (v_etiq.id is null and coalesce(v_et, 1) > 0) then
+      raise exception using errcode = 'P0001', message = 'insumo_no_configurado',
+        detail = format('Falta %s activa de %s en el inventario de insumos.',
+                        case when v_bolsa.id is null and v_etiq.id is null and coalesce(v_et, 1) > 0 then 'la bolsa y la etiqueta'
+                             when v_bolsa.id is null then 'la bolsa' else 'la etiqueta' end,
+                        cafe.etiqueta_presentacion(v_g));
+    end if;
+
+    v_pt := null;
+    for i in 1..2 loop
+      select a.id, a.nombre into v_pt
+        from public.articulos a
+       where a.tenant_id = v_lote.tenant_id and a.tipo = 'producto_terminado' and a.activo
+         and a.atributos ->> 'tipo_cafe_id' = v_lote.tipo_cafe_id::text
+         and jsonb_typeof(a.atributos -> 'presentacion_g') = 'number'
+         and (a.atributos ->> 'presentacion_g')::numeric = v_g
+         and coalesce(a.atributos ->> 'forma', 'grano') = v_forma
+       order by a.created_at, a.id limit 1;
+      exit when v_pt.id is not null or i = 2;
+      if v_forma = 'molido' then
+        perform cafe._asegurar_producto_molido(v_lote.tipo_cafe_id, v_g);
+        continue;
+      end if;
+      perform cafe.asegurar_productos_terminados(v_lote.tenant_id);
+    end loop;
+    if v_pt.id is null then
+      raise exception using errcode = 'P0001', message = 'producto_no_configurado',
+        detail = format('No hay un producto terminado activo para este tipo de café en %s. Pide a un administrador que lo revise.',
+                        cafe.etiqueta_presentacion(v_g));
+    end if;
+
+    v_det := v_det || jsonb_build_object(
+      'presentacion_g', v_g::integer, 'unidades', v_u::integer, 'kg', v_u * v_g / 1000, 'forma', v_forma,
+      'etiquetas', coalesce(v_et, v_u)::integer,
+      'producto_id', v_pt.id, 'producto', v_pt.nombre,
+      'bolsa_id', v_bolsa.id, 'etiqueta_id', v_etiq.id);
+  end loop;
+
+  -- Proceso de empaque sin origen: lo que sale de planta ya lo pesó (y consumió) el empaque de su tanda.
+  insert into cafe.procesos (lote_id, tipo, fecha, peso_entrada_kg, peso_salida_kg, tarifa_kg, observaciones)
+  values (v_lote_id, 'empaque', v_fecha, v_total, v_total, 0, v_obs)
+  returning id into v_proc;
+
+  insert into cafe.empaque_lineas (proceso_id, presentacion_g, unidades, articulo_pt_id, bolsa_cliente, forma, etiquetas)
+  select v_proc, (l ->> 'presentacion_g')::integer, (l ->> 'unidades')::integer, (l ->> 'producto_id')::uuid, false, l ->> 'forma',
+         (l ->> 'etiquetas')::integer
+    from jsonb_array_elements(v_det) l;
+
+  v_fecha_mov := cafe.instante_fecha(v_fecha);
+  for v_elem in select l from jsonb_array_elements(v_det) l loop
+    v_movs := v_movs
+      || jsonb_build_array(
+           jsonb_build_object('articulo_id', v_elem ->> 'bolsa_id', 'cantidad', -(v_elem ->> 'unidades')::integer,
+                              'motivo', 'consumo', 'fecha', v_fecha_mov, 'ref_tipo', 'cafe.proceso', 'ref_id', v_proc,
+                              'observaciones', 'Empaque ' || v_lote.codigo),
+           jsonb_build_object('articulo_id', v_elem ->> 'producto_id', 'cantidad', (v_elem ->> 'unidades')::integer,
+                              'motivo', 'produccion', 'fecha', v_fecha_mov, 'ref_tipo', 'cafe.proceso', 'ref_id', v_proc,
+                              'observaciones', 'Empaque ' || v_lote.codigo));
+    if (v_elem ->> 'etiquetas')::integer > 0 then
+      v_movs := v_movs
+        || jsonb_build_array(
+             jsonb_build_object('articulo_id', v_elem ->> 'etiqueta_id', 'cantidad', -(v_elem ->> 'etiquetas')::integer,
+                                'motivo', 'consumo', 'fecha', v_fecha_mov, 'ref_tipo', 'cafe.proceso', 'ref_id', v_proc,
+                                'observaciones', 'Empaque ' || v_lote.codigo));
+    end if;
+  end loop;
+  v_mov := public.registrar_movimientos(v_movs, true);
+
+  if v_kg_g > 0 then
+    insert into cafe.tostado_movimientos (lote_id, tipo_cafe_id, forma, delta_kg, origen, proceso_id)
+    values (v_lote_id, v_lote.tipo_cafe_id, 'grano', -v_kg_g, 'empaque_planta', v_proc);
+  end if;
+  if v_kg_m > 0 then
+    insert into cafe.tostado_movimientos (lote_id, tipo_cafe_id, forma, delta_kg, origen, proceso_id)
+    values (v_lote_id, v_lote.tipo_cafe_id, 'molido', -v_kg_m, 'empaque_planta', v_proc);
+  end if;
+
+  for v_a in select x from jsonb_array_elements(v_mov -> 'advertencias') x loop
+    select a.nombre into v_nombre from public.articulos a where a.id = (v_a ->> 'articulo_id')::uuid;
+    v_adv := v_adv || jsonb_build_array(v_a || jsonb_build_object('articulo', v_nombre));
+  end loop;
+
+  return jsonb_build_object(
+    'proceso_id', v_proc,
+    'en_bolsas_kg', round(v_total, 3),
+    'grano_restante_kg', round(v_saldo_g - v_kg_g, 3),
+    'molido_restante_kg', round(v_saldo_m - v_kg_m, 3),
+    'lineas', (select jsonb_agg(l - 'bolsa_id' - 'etiqueta_id') from jsonb_array_elements(v_det) l),
+    'stocks', v_mov -> 'stocks',
+    'advertencias', v_adv);
+end $$;
+
+revoke all on function cafe.moler_tostado(jsonb) from public, anon;
+revoke all on function cafe.empacar_tostado(jsonb) from public, anon;
+grant execute on function cafe.moler_tostado(jsonb) to authenticated;
+grant execute on function cafe.empacar_tostado(jsonb) to authenticated;
