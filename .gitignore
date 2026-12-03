@@ -32,6 +32,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# ...salvo la plantilla, que no lleva secretos
+!.env.local.example
 
 # vercel
 .vercel
@@ -53,3 +55,9 @@ supabase/.temp
 .claire/
 
 
+
+# playwright (E2E): sesiones guardadas por rol, informe HTML y resultados/trazas de la última ejecución
+/e2e/.auth/
+/playwright-report/
+/test-results/
+/blob-report/

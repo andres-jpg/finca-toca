@@ -1,0 +1,61 @@
+import { formatCOP, formatKgNum } from "@/modules/core/formato/numeros";
+
+// Cálculos puros de la compra de café para marca propia. Lo que el operario ve en pantalla (valor total) sale
+// de aquí; la base lo recalcula por su cuenta (`valor_compra` es columna generada), y estas
+// funciones dan lo mismo que ella: `round(peso_kg * precio_kg, 0)`.
+
+/**
+ * Valor total de la compra: peso × precio por kilo, en pesos enteros (sin decimales, como `valor_compra`).
+ * Trabaja en enteros (gramos × centavos) para no arrastrar errores de coma flotante y redondea medios hacia
+ * arriba, igual que `round()` de Postgres con valores positivos:
+ *
+ *   375 kg × $18.500 → 6.937.500        33,333 kg × $1.234,50 → 41.150 (41.149,5885)
+ *
+ * Devuelve 0 si falta alguno de los dos o no es un número válido (el valor en vivo no debe romper el formulario).
+ */
+export function calcularValorCompra(pesoKg: number, precioKg: number): number {
+  if (!Number.isFinite(pesoKg) || !Number.isFinite(precioKg) || pesoKg <= 0 || precioKg <= 0) return 0;
+  const gramos = BigInt(Math.round(pesoKg * 1000));
+  const centavos = BigInt(Math.round(precioKg * 100));
+  // gramos × centavos = (kg × 1.000) × (pesos × 100) → pesos × 100.000
+  const escala = BigInt(100000);
+  return Number((gramos * centavos + escala / BigInt(2)) / escala);
+}
+
+/** Pesos colombianos sin decimales (`$6.937.500`) y kilos con 1 decimal (`62,5`, sin unidad): ver `core/formato`. */
+export const formatearCOP = formatCOP;
+export const formatearKg = formatKgNum;
+
+/**
+ * Número tecleado en un campo de texto: acepta coma o punto decimal (el teclado numérico de la tablet puede dar
+ * cualquiera). `null` si está vacío o no es un número. No admite separador de miles: «1.234» es 1,234.
+ */
+export function parsearDecimal(texto: string): number | null {
+  const limpio = texto.trim().replace(",", ".");
+  if (limpio === "" || !/^\d*\.?\d+$|^\d+\.$/.test(limpio)) return null;
+  const n = Number(limpio);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Precio por kilo tecleado: como `parsearDecimal`, pero entiende el formato colombiano de miles. Un punto
+ * seguido de EXACTAMENTE tres cifras es separador de miles (el precio admite 2 decimales como máximo, así que no
+ * hay ambigüedad): «18.500» es 18500 y «1.234.500,50» es 1234500,5, mientras «18.5» sigue siendo 18,5. Acepta un
+ * «$» al inicio. Sin esto, escribir «18.500» daría $18,5 el kilo.
+ */
+export function parsearPrecio(texto: string): number | null {
+  const limpio = texto.trim().replace(/^\$\s*/, "");
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(limpio)) return Number(limpio.replace(/\./g, "").replace(",", "."));
+  return parsearDecimal(limpio);
+}
+
+/** Número como lo escribiría el operario: coma decimal y sin separador de miles (`62.5` → `62,5`). */
+export function aTextoDecimal(n: number): string {
+  return Number.isFinite(n) ? String(n).replace(".", ",") : "";
+}
+
+/** ¿`valor` tiene como mucho `decimales` cifras decimales? (tolerante al error de coma flotante). */
+export function tieneMaxDecimales(valor: number, decimales: number): boolean {
+  const f = 10 ** decimales;
+  return Math.abs(valor * f - Math.round(valor * f)) < 1e-6;
+}
