@@ -70,3 +70,30 @@ test("panel: tres KPIs, gráfico de 14 días, para decidir hoy, producción sin 
   await expect(page.getByRole("link", { name: "Semana", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Ingresos de la semana" })).toBeVisible();
 });
+
+test("panel: filtro por mes pasado y por rango de fechas", async ({ page }) => {
+  await irA(page, "/dashboard/cafe");
+
+  // Un mes pasado por el selector: el título, los KPIs, el gráfico y la producción hablan de ese mes, y ningún botón queda activo.
+  const mes = page.getByRole("form", { name: "Filtrar por mes" });
+  await mes.getByLabel("Mes").selectOption({ index: 2 }); // 0 = «Elegir mes…», 1 = el mes en curso, 2 = el mes anterior
+  await mes.getByRole("button", { name: "Ver mes" }).click();
+  await expect(page).toHaveURL(/[?&]mes=\d{4}-\d{2}/);
+  await expect(page.getByText(/Mostrando 01\/\d{2}\/\d{4} – \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
+  await expect(page.getByTestId("panel-kpis").getByRole("heading", { name: /^Ingresos de / })).toBeVisible();
+  await expect(page.getByText(/Acumulado de [a-záéíóú]+/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Mes", exact: true })).not.toHaveAttribute("aria-current", "page");
+
+  // Un rango de fechas: tiene prioridad sobre el mes y vuelve a «Volver al mes en curso».
+  const rango = page.getByRole("form", { name: "Filtrar por rango de fechas" });
+  await rango.getByLabel("Desde").fill("2026-01-01");
+  await rango.getByLabel("Hasta").fill("2026-01-31");
+  await rango.getByRole("button", { name: "Ver rango" }).click();
+  await expect(page).toHaveURL(/desde=2026-01-01&hasta=2026-01-31/);
+  await expect(page.getByText("Rango elegido")).toBeVisible();
+  await expect(page.getByTestId("panel-kpis").getByRole("heading", { name: "Ingresos del periodo" })).toBeVisible();
+  await expect(page.getByText(/Acumulado del periodo: \$/)).toBeVisible();
+
+  await page.getByRole("link", { name: "Volver al mes en curso" }).click();
+  await expect(page.getByRole("link", { name: "Mes", exact: true })).toHaveAttribute("aria-current", "page");
+});

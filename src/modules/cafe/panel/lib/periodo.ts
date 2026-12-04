@@ -138,3 +138,153 @@ export function serializarParamsPanel(params: Partial<ParamsPanel>): string {
 export function deLaPeriodo(periodo: PeriodoPanel): string {
   return periodo === "mes" ? "del mes" : periodo === "semana" ? "de la semana" : "de hoy";
 }
+
+// ── Filtro por mes y por rango de fechas ────────────────────────────────────────────────────────────────────────────────
+// `?mes=2026-11` o `?desde=2026-11-01&hasta=2026-11-15` sustituyen a Hoy / Semana / Mes. Todo lo del panel (KPIs, gráfico,
+// mezcla, costo, producción, proveedores y exportación) sale de la misma vista resuelta. «Para decidir hoy» es una foto de ahora
+// y no se filtra.
+
+/** Máximo de días de un rango elegido: las series cubren además el tramo anterior y la base admite 731 días. */
+export const MAX_DIAS_RANGO = 365;
+
+export interface FiltroPersonalizado {
+  mes: string | null;
+  desde: string | null;
+  hasta: string | null;
+}
+
+const esFecha = (v: string | undefined): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && aYmd(aMs(v)) === v;
+const primero = (v: Param): string | undefined => (Array.isArray(v) ? v[0] : v)?.trim();
+
+/** Lee `mes`, `desde` y `hasta`; lo inválido se descarta en silencio. El rango pide las dos fechas y `desde <= hasta`. */
+export function parsearFiltroPersonalizado(entrada: Record<string, Param>): FiltroPersonalizado {
+  const mes = primero(entrada.mes);
+  const desde = primero(entrada.desde);
+  const hasta = primero(entrada.hasta);
+  const rangoOk = esFecha(desde) && esFecha(hasta) && desde <= hasta;
+  return {
+    mes: mes && /^\d{4}-(0[1-9]|1[0-2])$/.test(mes) ? mes : null,
+    desde: rangoOk ? desde! : null,
+    hasta: rangoOk ? hasta! : null,
+  };
+}
+
+export type TipoVista = PeriodoPanel | "mes_elegido" | "rango";
+
+/** Todo lo que el panel necesita saber del periodo elegido: el rango, su tramo anterior y los textos que dependen de él. */
+export interface VistaPanel extends RangoPanel {
+  tipo: TipoVista;
+  anterior: RangoPanel;
+  /** «septiembre», «la semana pasada», «ayer», «el periodo anterior». */
+  etiquetaAnterior: string;
+  /** «del mes», «de la semana», «de hoy», «de noviembre», «del periodo». */
+  deLa: string;
+  /** «Acumulado del mes», «Acumulado de noviembre»… */
+  acumulado: string;
+  /** «en el mes», «en noviembre», «en el periodo». */
+  etiquetaEn: string;
+  /** Subtítulo de la página: «diciembre de 2026», «noviembre de 2025», «Rango elegido». */
+  titulo: string;
+  /** Días del gráfico diario, que termina en `hasta`. */
+  diasSerie: number;
+  /** El filtro es un mes o un rango, no uno de los botones Hoy / Semana / Mes. */
+  personalizada: boolean;
+  /** Desde dónde pedir las series diarias: cubre el tramo anterior, el periodo y los días del gráfico. */
+  desdeSerie: string;
+}
+
+const ultimoDiaDelMes = (mes: string): string => `${mes}-${String(diasDelMes(`${mes}-01`)).padStart(2, "0")}`;
+const anioDe = (ymd: string): string => ymd.slice(0, 4);
+
+function mesAnteriorDe({ desde, hasta }: RangoPanel): RangoPanel {
+  const fin = sumarDias(desde, -1);
+  const dia = Math.min(Number(hasta.slice(8, 10)), diasDelMes(fin));
+  return { desde: `${fin.slice(0, 7)}-01`, hasta: `${fin.slice(0, 7)}-${String(dia).padStart(2, "0")}` };
+}
+
+function armarVista(base: Pick<VistaPanel, "tipo" | "desde" | "hasta" | "anterior" | "etiquetaAnterior" | "deLa" | "acumulado" | "etiquetaEn" | "titulo" | "personalizada">): VistaPanel {
+  const dias = diasInclusivos(base.desde, base.hasta);
+  // Hoy / semana / mes en curso conservan los 14 días de siempre; un mes o rango elegido muestra sus días (entre 14 y 31).
+  const diasSerie = base.personalizada ? Math.min(31, Math.max(14, dias)) : 14;
+  const fin = base.hasta;
+  const desdeSerie = [base.anterior.desde, base.desde, sumarDias(fin, -(diasSerie - 1))].sort()[0];
+  return { ...base, diasSerie, desdeSerie };
+}
+
+/**
+ * Resuelve el periodo del panel. Prioridad: rango (`desde`+`hasta`) > mes (`mes`) > botón (`periodo`). El futuro se recorta a hoy,
+ * un rango de más de `MAX_DIAS_RANGO` días conserva su final, y el mes en curso es el botón «Mes».
+ */
+export function resolverVista(periodo: PeriodoPanel, filtro: FiltroPersonalizado, hoy: string): VistaPanel {
+  if (filtro.desde && filtro.hasta && filtro.desde <= hoy) {
+    const hasta = filtro.hasta > hoy ? hoy : filtro.hasta;
+    const desde = diasInclusivos(filtro.desde, hasta) > MAX_DIAS_RANGO ? sumarDias(hasta, -(MAX_DIAS_RANGO - 1)) : filtro.desde;
+    const dias = diasInclusivos(desde, hasta);
+    return armarVista(
+      {
+        tipo: "rango",
+        desde,
+        hasta,
+        anterior: { desde: sumarDias(desde, -dias), hasta: sumarDias(desde, -1) },
+        etiquetaAnterior: "el periodo anterior",
+        deLa: "del periodo",
+        acumulado: "Acumulado del periodo",
+        etiquetaEn: "en el periodo",
+        titulo: "Rango elegido",
+        personalizada: true,
+      }
+    );
+  }
+  if (filtro.mes && filtro.mes < hoy.slice(0, 7)) {
+    const rango = { desde: `${filtro.mes}-01`, hasta: ultimoDiaDelMes(filtro.mes) };
+    const anterior = mesAnteriorDe(rango);
+    const nombre = nombreMes(rango.desde);
+    const sufijo = anioDe(rango.desde) === anioDe(hoy) ? "" : ` de ${anioDe(rango.desde)}`;
+    return armarVista(
+      {
+        tipo: "mes_elegido",
+        ...rango,
+        anterior,
+        etiquetaAnterior: nombreMes(anterior.desde),
+        deLa: `de ${nombre}${sufijo}`,
+        acumulado: `Acumulado de ${nombre}${sufijo}`,
+        etiquetaEn: `en ${nombre}${sufijo}`,
+        titulo: `${nombre} de ${anioDe(rango.desde)}`,
+        personalizada: true,
+      },
+    );
+  }
+  const periodoFinal: PeriodoPanel = filtro.mes === hoy.slice(0, 7) && !filtro.desde ? "mes" : periodo;
+  const { desde, hasta } = resolverPeriodo(periodoFinal, hoy);
+  return armarVista(
+    {
+      tipo: periodoFinal,
+      desde,
+      hasta,
+      anterior: periodoAnterior(periodoFinal, hoy),
+      etiquetaAnterior: etiquetaAnterior(periodoFinal, hoy),
+      deLa: deLaPeriodo(periodoFinal),
+      acumulado: { hoy: "Acumulado de hoy", semana: "Acumulado de la semana", mes: "Acumulado del mes" }[periodoFinal],
+      etiquetaEn: periodoFinal === "mes" ? "en el mes" : periodoFinal === "semana" ? "en la semana" : "hoy",
+      titulo: `${nombreMes(hoy)} de ${anioDe(hoy)}`,
+      personalizada: false,
+    },
+  );
+}
+
+/** Los últimos `n` meses hasta el de `hoy` (más reciente primero), para el selector: `{ valor: "2026-11", texto: "Noviembre de 2026" }`. */
+export function mesesDisponibles(hoy: string, n = 24): { valor: string; texto: string }[] {
+  const salida: { valor: string; texto: string }[] = [];
+  let a = Number(hoy.slice(0, 4));
+  let m = Number(hoy.slice(5, 7));
+  for (let i = 0; i < n; i++) {
+    const nombre = nombreMes(`${a}-${String(m).padStart(2, "0")}-01`);
+    salida.push({ valor: `${a}-${String(m).padStart(2, "0")}`, texto: `${nombre.charAt(0).toUpperCase()}${nombre.slice(1)} de ${a}` });
+    m -= 1;
+    if (m === 0) {
+      m = 12;
+      a -= 1;
+    }
+  }
+  return salida;
+}

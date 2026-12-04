@@ -15,7 +15,7 @@ import { SeccionMix } from "@/modules/cafe/panel/components/seccion-mix";
 import { SeccionProduccion } from "@/modules/cafe/panel/components/seccion-produccion";
 import { SeccionProveedores } from "@/modules/cafe/panel/components/seccion-proveedores";
 import { urlExportacion } from "@/modules/cafe/panel/lib/kpis";
-import { describirPeriodo, nombreMes, parsearParamsPanel, periodoAnterior, resolverPeriodo, sumarDias } from "@/modules/cafe/panel/lib/periodo";
+import { describirPeriodo, parsearFiltroPersonalizado, parsearParamsPanel, resolverVista } from "@/modules/cafe/panel/lib/periodo";
 
 /**
  * «Cómo va el negocio» (B-14): el panel de gerencia orientado al dueño. Tres KPIs (ingresos, libras vendidas, margen bruto de
@@ -30,15 +30,14 @@ export default async function PanelCafePage({ searchParams }: { searchParams: Pr
   await requireModuloPagina("cafe.dashboard");
   const { tenant } = await requireSesion();
 
-  const { periodo } = parsearParamsPanel(await searchParams);
+  const params = await searchParams;
+  const { periodo } = parsearParamsPanel(params);
   const hoy = fechaHoyEnZona(tenant.zonaHoraria);
-  const { desde, hasta } = resolverPeriodo(periodo, hoy);
-  // Las series diarias cubren el tramo anterior (para la variación) y los 14 días del gráfico.
-  const anterior = periodoAnterior(periodo, hoy);
-  const desdeSerie = [anterior.desde, sumarDias(hoy, -13)].sort()[0];
-  const clave = `${periodo}|${desde}|${hasta}`;
+  // Un mes o un rango elegidos (`?mes=` / `?desde=&hasta=`) mandan sobre los botones; todo el panel sale de esta vista.
+  const vista = resolverVista(periodo, parsearFiltroPersonalizado(params), hoy);
+  const { desde, hasta } = vista;
+  const clave = `${vista.tipo}|${desde}|${hasta}`;
   const puedeExportar = tieneModulo(tenant.modulos, "cafe.recepcion");
-  const etiquetaPeriodo = periodo === "mes" ? "en el mes" : periodo === "semana" ? "en la semana" : "hoy";
 
   return (
     <div className="space-y-5">
@@ -46,12 +45,12 @@ export default async function PanelCafePage({ searchParams }: { searchParams: Pr
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-gray-800">Cómo va el negocio</h1>
           <p className="mt-0.5 text-sm capitalize text-gray-500">
-            {nombreMes(hoy)} de {hoy.slice(0, 4)}
+            {vista.titulo}
             <span className="normal-case"> · {describirPeriodo(desde, hasta)}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <PanelFiltros periodo={periodo} />
+          <PanelFiltros periodo={periodo} vista={vista} hoy={hoy} />
           {puedeExportar && (
             <Button asChild variant="outline" className="h-11 shrink-0 sm:h-9">
               <a href={urlExportacion(desde, hasta)} download>
@@ -64,12 +63,12 @@ export default async function PanelCafePage({ searchParams }: { searchParams: Pr
       </div>
 
       <Suspense key={`k-${clave}`} fallback={<EsqueletoTarjetas />}>
-        <SeccionKpis periodo={periodo} desde={desde} hasta={hasta} hoy={hoy} desdeSerie={desdeSerie} />
+        <SeccionKpis vista={vista} hoy={hoy} />
       </Suspense>
 
       <div className="grid gap-3 xl:grid-cols-2">
         <Suspense key={`i-${clave}`} fallback={<EsqueletoGrafico />}>
-          <SeccionIngresos periodo={periodo} desde={desde} hasta={hasta} hoy={hoy} desdeSerie={desdeSerie} />
+          <SeccionIngresos vista={vista} />
         </Suspense>
         <Suspense key={`d-${hoy}`} fallback={<EsqueletoGrafico />}>
           <SeccionDecidir hoy={hoy} />
@@ -81,11 +80,11 @@ export default async function PanelCafePage({ searchParams }: { searchParams: Pr
       </Suspense>
 
       <Suspense key={`c-${clave}`} fallback={<EsqueletoResumen />}>
-        <SeccionCostoLibra desde={desde} hasta={hasta} etiquetaPeriodo={etiquetaPeriodo} />
+        <SeccionCostoLibra desde={desde} hasta={hasta} etiquetaPeriodo={vista.etiquetaEn} />
       </Suspense>
 
       <Suspense key={`p-${clave}`} fallback={<EsqueletoResumen />}>
-        <SeccionProduccion periodo={periodo} desde={desde} hasta={hasta} />
+        <SeccionProduccion deLa={vista.deLa} desde={desde} hasta={hasta} />
       </Suspense>
 
       <Suspense key={`v-${clave}`} fallback={<EsqueletoResumen />}>

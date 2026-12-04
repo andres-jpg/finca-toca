@@ -2,18 +2,13 @@ import { formatCOP, formatPct } from "@/modules/core/formato/numeros";
 import { cn } from "@/lib/utils";
 import { DEFINICIONES, gramosVendidosCsv, ingresosDelTramo, librasVsPromedio, margenBruto, variacionPct } from "../lib/kpis";
 import { enteroTexto, librasTexto, variacionTexto } from "../lib/formato";
-import { deLaPeriodo, etiquetaAnterior, periodoAnterior, type RangoPanel } from "../lib/periodo";
+import type { VistaPanel } from "../lib/periodo";
 import { getCostosLibra, getProduccionDiaria, getPromedioVentasLbMes, getVentasDiarias, getVentasPresentacion } from "../queries/panel.queries";
-import type { PeriodoPanel } from "../types";
 import { Cifra, Detalle, TarjetaKpi } from "./tarjeta-kpi";
 
 interface Props {
-  periodo: PeriodoPanel;
-  desde: string;
-  hasta: string;
+  vista: VistaPanel;
   hoy: string;
-  /** Desde dónde se piden las series diarias: lo que cubra el tramo anterior y los 14 días del gráfico. */
-  desdeSerie: string;
 }
 
 /**
@@ -21,11 +16,11 @@ interface Props {
  * mensual, que no es una meta) y margen bruto de marca propia (ventas menos el costo directo de lo vendido). Ninguno de
  * inventario ni por cobrar: Cofradía no maneja estado de pago y el inventario vive en su pantalla.
  */
-export async function SeccionKpis({ periodo, desde, hasta, hoy, desdeSerie }: Props) {
-  const anterior: RangoPanel = periodoAnterior(periodo, hoy);
+export async function SeccionKpis({ vista, hoy }: Props) {
+  const { desde, hasta, anterior, desdeSerie } = vista;
   const [ventasDia, filas, ventasPres, promedio] = await Promise.all([
-    getVentasDiarias(desdeSerie, hoy),
-    getProduccionDiaria(desdeSerie, hoy),
+    getVentasDiarias(desdeSerie, hasta),
+    getProduccionDiaria(desdeSerie, hasta),
     getVentasPresentacion(desde, hasta),
     getPromedioVentasLbMes(),
   ]);
@@ -34,14 +29,14 @@ export async function SeccionKpis({ periodo, desde, hasta, hoy, desdeSerie }: Pr
   const actual = ingresosDelTramo(ventasDia, filas, desde, hasta);
   const previo = ingresosDelTramo(ventasDia, filas, anterior.desde, anterior.hasta);
   const variacion = variacionPct(actual.total, previo.total);
-  const etiquetaAnt = etiquetaAnterior(periodo, hoy);
+  const etiquetaAnt = vista.etiquetaAnterior;
 
   const libras = librasVsPromedio(ventasPres.reduce((s, v) => s + v.libras, 0), promedio, desde, hasta);
   const margen = margenBruto(ventasPres, costos);
 
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(16rem,1fr))] gap-3" data-testid="panel-kpis">
-      <TarjetaKpi titulo={`Ingresos ${deLaPeriodo(periodo)}`} definicion={DEFINICIONES.ingresos.texto}>
+      <TarjetaKpi titulo={`Ingresos ${vista.deLa}`} definicion={DEFINICIONES.ingresos.texto}>
         <Cifra>{formatCOP(actual.total)}</Cifra>
         <dl className="space-y-0.5 text-sm text-gray-700">
           <div className="flex justify-between gap-2">
@@ -54,7 +49,7 @@ export async function SeccionKpis({ periodo, desde, hasta, hoy, desdeSerie }: Pr
           </div>
         </dl>
         {variacion === null ? (
-          <Detalle>Sin ingresos {periodo === "mes" ? `en ${etiquetaAnt}` : `${etiquetaAnt === "ayer" ? "ayer" : `en ${etiquetaAnt}`}`} para comparar.</Detalle>
+          <Detalle>Sin ingresos {etiquetaAnt === "ayer" ? "ayer" : `en ${etiquetaAnt}`} para comparar.</Detalle>
         ) : (
           <p className={cn("text-sm font-medium tabular-nums", variacion < 0 ? "text-red-700" : "text-teal-700")}>
             {variacionTexto(variacion)} vs. {etiquetaAnt}

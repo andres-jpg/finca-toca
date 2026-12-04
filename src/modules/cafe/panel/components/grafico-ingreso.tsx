@@ -31,14 +31,14 @@ function EtiquetaTotal({ x = 0, y = 0, width = 0, value }: EtiquetaProps) {
  * Ingreso diario de los últimos 14 días: barras apiladas marca propia / servicios a terceros con el total sobre cada barra
  * (millones, 1 decimal) y leyenda. Un solo eje (en millones): sin doble eje. El acumulado del periodo va en el encabezado.
  */
-export function GraficoIngreso({ datos, acumulado, etiquetaAcumulado }: { datos: PuntoIngreso[]; acumulado: number; etiquetaAcumulado: string }) {
+export function GraficoIngreso({ datos, acumulado, etiquetaAcumulado, dias = 14 }: { datos: PuntoIngreso[]; acumulado: number; etiquetaAcumulado: string; dias?: number }) {
   const hayDatos = datos.some((d) => d.total > 0);
   return (
     <MarcoGrafico
-      titulo="Ingresos diarios · últimos 14 días"
+      titulo={`Ingresos diarios · ${dias === 14 ? "últimos 14 días" : `${dias} días`}`}
       subtitulo={`${etiquetaAcumulado}: ${formatCOP(acumulado)} · cifras en millones de pesos`}
       vacio={!hayDatos}
-      textoVacio="Sin ingresos en estos 14 días"
+      textoVacio={`Sin ingresos en estos ${dias} días`}
     >
       <div data-testid="grafico-ingreso">
         <ResponsiveContainer width="100%" height={280}>
