@@ -2,9 +2,8 @@ import { formatPct } from "@/modules/core/formato/numeros";
 import { MermaBadge } from "../../components/merma-badge";
 import { DEFINICIONES, produccionDelMes } from "../lib/kpis";
 import { kgTexto } from "../lib/formato";
-import { describirPeriodo, deLaPeriodo } from "../lib/periodo";
+import { describirPeriodo } from "../lib/periodo";
 import { getProduccionPanel, getReferenciasPanel } from "../queries/panel.queries";
-import type { PeriodoPanel } from "../types";
 import { InfoDefinicion } from "./info-definicion";
 
 const TH = "px-3 py-2 text-right font-semibold";
@@ -13,7 +12,7 @@ const TH = "px-3 py-2 text-right font-semibold";
  * Producción del periodo: los kg que ENTRAN a trilla, tostión (marca propia / maquila) y molienda (marca propia / maquila).
  * Sin empaque. La merma de tostión de marca propia va con su banda. La merma de trilla y la de maquila se consultan en cada lote.
  */
-export async function SeccionProduccion({ periodo, desde, hasta }: { periodo: PeriodoPanel; desde: string; hasta: string }) {
+export async function SeccionProduccion({ deLa, desde, hasta }: { deLa: string; desde: string; hasta: string }) {
   const [filas, refs] = await Promise.all([getProduccionPanel(desde, hasta), getReferenciasPanel()]);
   const p = produccionDelMes(filas);
   const merma = p.mermaTostionMarcaPropia;
@@ -24,7 +23,7 @@ export async function SeccionProduccion({ periodo, desde, hasta }: { periodo: Pe
       <div className="flex items-start justify-between gap-2">
         <div>
           <h2 id="produccion-titulo" className="text-lg font-semibold tracking-tight text-gray-800">
-            Producción {deLaPeriodo(periodo)}
+            Producción {deLa}
           </h2>
           <p className="text-sm text-gray-500">Kilos que entran a cada proceso, del {describirPeriodo(desde, hasta)}.</p>
         </div>
