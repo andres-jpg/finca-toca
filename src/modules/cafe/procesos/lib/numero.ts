@@ -37,6 +37,15 @@ export function parsearDecimal(texto: string | number | null | undefined): numbe
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * `setValueAs` de un campo de peso de React Hook Form: vacío = `null`; ilegible = `NaN` (lo rechaza el schema).
+ * El campo debe ser de texto: en uno `type="number"` el navegador descarta el punto o la coma según su idioma.
+ */
+export function kgDeCampo(valor: unknown): number | null {
+  if (valor === "" || valor === null || valor === undefined) return null;
+  return parsearDecimal(valor as string | number) ?? Number.NaN;
+}
+
 /** El número como lo escribiría el operario para precargar un campo: sin miles y con coma (`13.5` → `"13,5"`). */
 export function aTextoDecimal(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "";
