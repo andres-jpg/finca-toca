@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { formatKg } from "@/modules/core/formato/numeros";
 import { etiquetaTueste } from "../../lotes/lib/servicios";
+import { kgDeCampo } from "../../procesos/lib/numero";
 import { diferenciaKgPerfiles, sumaCuadra } from "../lib/perfiles";
 import { MAX_PERFILES, NIVELES_TUESTE, type RecepcionFormInput, type RecepcionValues } from "../schemas/recepcion.schema";
 
@@ -171,7 +172,7 @@ export function PerfilTuestePanel({ control, register, setValue, errors, kgTosta
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor={`rec-p${i}-kg`}>Kilos</Label>
-                    <Input id={`rec-p${i}-kg`} type="number" inputMode="decimal" step="any" min={0} className={CAMPO} {...register(`perfiles.${i}.kg` as const, { setValueAs: numeroOpcional })} />
+                    <Input id={`rec-p${i}-kg`} inputMode="decimal" autoComplete="off" className={CAMPO} {...register(`perfiles.${i}.kg` as const, { setValueAs: kgDeCampo })} />
                     {e?.kg && <p className="text-xs text-red-500">{e.kg.message}</p>}
                   </div>
                 </div>
