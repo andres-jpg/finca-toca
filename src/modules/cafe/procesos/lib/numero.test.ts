@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aTextoDecimal, fechaCorta, formatearCompacto, formatearPeso, formatearPorcentaje, parsearDecimal } from "./numero";
+import { aTextoDecimal, fechaCorta, formatearCompacto, formatearPeso, formatearPorcentaje, kgDeCampo, parsearDecimal } from "./numero";
 
 describe("parsearDecimal: la coma decimal se normaliza", () => {
   it.each([
@@ -69,5 +69,18 @@ describe("formatos", () => {
     expect(fechaCorta("2026-11-06")).toBe("06/11");
     expect(fechaCorta("2026-11-06", true)).toBe("06/11/2026");
     expect(fechaCorta("raro")).toBe("raro");
+  });
+});
+
+describe("kgDeCampo: peso escrito en un campo de texto", () => {
+  it("acepta punto o coma decimal", () => {
+    expect(kgDeCampo("40.5")).toBe(40.5);
+    expect(kgDeCampo("40,5")).toBe(40.5);
+  });
+  it("vacío es null e ilegible es NaN", () => {
+    expect(kgDeCampo("")).toBeNull();
+    expect(kgDeCampo(null)).toBeNull();
+    expect(kgDeCampo("abc")).toBeNaN();
+    expect(kgDeCampo("-5")).toBeNaN();
   });
 });

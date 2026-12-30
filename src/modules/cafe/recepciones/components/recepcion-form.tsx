@@ -23,7 +23,7 @@ import {
   textoEstimadoRecepcion,
   type ModoMolienda,
 } from "../../procesos/lib/molienda";
-import { parsearDecimal } from "../../procesos/lib/numero";
+import { kgDeCampo, parsearDecimal } from "../../procesos/lib/numero";
 import { agregarRolClienteServicio, registrarRecepcion } from "../actions/recepciones.actions";
 import { ETIQUETA_ALERTA_CALIDAD } from "../lib/calidad";
 import { estimarServicios, mermaTostionPonderada } from "../lib/estimar-servicios";
@@ -47,8 +47,6 @@ const AYUDA_SERVICIO: Record<(typeof SERVICIOS_RECEPCION)[number], string> = {
   tostion: "Excelso → tostado",
   molienda: "Tostado → molido",
 };
-
-const numeroOpcional = (v: unknown) => (v === "" || v === null || v === undefined ? null : Number(v));
 
 interface RecepcionFormProps {
   config: ConfigRecepcion;
@@ -370,13 +368,11 @@ export function RecepcionForm({ config, fechaHoy, puedeAdministrar }: RecepcionF
                 <Label htmlFor="rec-moler-kg">Kilos a moler (kg)</Label>
                 <Input
                   id="rec-moler-kg"
-                  type="number"
                   inputMode="decimal"
-                  min={0}
-                  step="any"
+                  autoComplete="off"
                   placeholder="Ej: 10,0"
                   className={CAMPO}
-                  {...register("moliendaKg", { setValueAs: numeroOpcional })}
+                  {...register("moliendaKg", { setValueAs: kgDeCampo })}
                 />
                 {errors.moliendaKg && <p className="text-xs text-red-500">{errors.moliendaKg.message}</p>}
               </div>
@@ -404,13 +400,11 @@ export function RecepcionForm({ config, fechaHoy, puedeAdministrar }: RecepcionF
             <Label htmlFor="rec-peso">Peso recibido (kg)</Label>
             <Input
               id="rec-peso"
-              type="number"
               inputMode="decimal"
-              min={0}
-              step="any"
+              autoComplete="off"
               placeholder="Ej: 500,0"
               className={CAMPO}
-              {...register("pesoKg", { valueAsNumber: true })}
+              {...register("pesoKg", { setValueAs: kgDeCampo })}
             />
             {errors.pesoKg && <p className="text-xs text-red-500">{errors.pesoKg.message}</p>}
           </div>

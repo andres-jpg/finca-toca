@@ -72,6 +72,7 @@ pnpm tenant:create   # alta de cliente por CLI
 
 - Fuente de verdad: `supabase/migrations/`. Nunca edites una migración aplicada; crea otra. No metas datos de clientes.
 - Flujo: local → `pnpm db:diff` → revisar a mano (`GRANT`/`REVOKE`) → PR → `develop` (staging, automático) → `main` (producción, con aprobación).
+- **Fecha de una migración nueva: posterior a la última** (`ls supabase/migrations | tail -1`, hoy `20261231150000`); `db push` rechaza las anteriores. `supabase migration new` usa la fecha del reloj, así que ajústala a mano.
 - **Compatibles hacia atrás (expand → migrate → contract)**: nunca renombres ni borres columnas en el mismo release que cambia el código que las usa.
 - `.env.local` apunta a la Supabase local; nunca a producción. No ejecutes `supabase/seed.sql` fuera de local.
 - Usuarios de prueba locales: `admin@vb.test`, `user@vb.test`, `viewer@vb.test`, `admin@velero.test`, `coop.admin@test`, `coop.user@test`; café E2E: `admin@cafe.test`, `operativo@cafe.test`, `gerencia@cafe.test`. Contraseña `password123`.
